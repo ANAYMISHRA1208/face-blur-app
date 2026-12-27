@@ -1,10 +1,4 @@
-# Face Blur Studio — dependencies
-# Tested with Python 3.10 / 3.11
-
-streamlit
-opencv-python-headless
-mediapipe
-numpy
-moviepy
-Pillow
-imageio-ffmpeg
+streamlit==1.69.0
+opencv-python-headless==4.12.0.88
+numpy==2.2.6
+imageio-ffmpeg==0.8.2

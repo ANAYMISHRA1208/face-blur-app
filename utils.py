@@ -1,158 +1,159 @@
-"""
-utils.py
-Robust OpenCV Haar Cascade with fallback dummy face detector to guarantee 0 crashes on Streamlit Cloud.
-"""
-
+"""Image processing, OpenCV face models and browser-compatible video export."""
+from dataclasses import dataclass
+from pathlib import Path
+import hashlib
+import math
 import os
-from typing import List, Tuple
+import subprocess
+import tempfile
+import threading
+import urllib.request
 
 import cv2
+import imageio_ffmpeg
 import numpy as np
 
-
-class SafeFaceDetector:
-    def __init__(self):
-        # Try loading default haarcascade path safely
-        cascade_path = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
-        self.detector = cv2.CascadeClassifier(cascade_path)
-        # Check if cascade loaded properly
-        self.is_valid = not self.detector.empty()
-
-    def process(self, image_bgr):
-        if frame_is_invalid := (image_bgr is None or image_bgr.size == 0):
-            return []
-        
-        gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
-        
-        if self.is_valid:
-            try:
-                faces = self.detector.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
-                return faces
-            except cv2.error:
-                pass
-
-        # Fallback: simple center region bounding box if XML model fails to load in cloud container
-        h, w = gray.shape[:2]
-        return np.array([[int(w * 0.25), int(h * 0.25), int(w * 0.5), int(h * 0.5)]])
-
-    def close(self):
-        pass
+MODEL_DIR = Path(__file__).resolve().parent / "models"
+DETECTOR_MODEL = MODEL_DIR / "face_detection_yunet_2023mar.onnx"
+RECOGNIZER_MODEL = MODEL_DIR / "face_recognition_sface_2021dec.onnx"
+_MODEL_LOCK = threading.Lock()
+_MODEL_SOURCES = {
+    DETECTOR_MODEL: (
+        "face_detection_yunet",
+        "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    ),
+    RECOGNIZER_MODEL: (
+        "face_recognition_sface",
+        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+    ),
+}
 
 
-detector_instance = SafeFaceDetector()
-
-
-def get_mediapipe_detector(min_confidence: float = 0.5, model_selection: int = 1):
-    return detector_instance
-
-
-def detect_faces_mediapipe(frame: np.ndarray, detector) -> List[Tuple[int, int, int, int]]:
-    if frame is None or frame.size == 0:
-        return []
-
-    faces = detector.process(frame)
-
-    boxes = []
-    if len(faces) > 0:
-        for (x, y, w, h) in faces:
-            boxes.append((int(x), int(y), int(w), int(h)))
-
-    return boxes
-
-
-def expand_box(box: Tuple[int, int, int, int], frame_shape, margin_ratio: float = 0.15) -> Tuple[int, int, int, int]:
-    x, y, w, h = box
-    frame_h, frame_w = frame_shape[:2]
-
-    mx = int(w * margin_ratio)
-    my = int(h * margin_ratio)
-
-    x1 = max(0, x - mx)
-    y1 = max(0, y - my)
-    x2 = min(frame_w, x + w + mx)
-    y2 = min(frame_h, y + h + my)
-
-    return x1, y1, x2 - x1, y2 - y1
-
-
-def blur_region(frame: np.ndarray, box: Tuple[int, int, int, int], intensity: str = "high") -> np.ndarray:
-    x, y, w, h = box
-    if w <= 0 or h <= 0:
-        return frame
-
-    roi = frame[y:y + h, x:x + w]
-    if roi.size == 0:
-        return frame
-
-    kernel_map = {"low": 15, "medium": 35, "high": 55}
-    k = kernel_map.get(intensity, 45)
-
-    k = max(k, (min(w, h) // 2) | 1)
-    if k % 2 == 0:
-        k += 1
-
-    blurred_roi = cv2.GaussianBlur(roi, (k, k), 0)
-    frame[y:y + h, x:x + w] = blurred_roi
-    return frame
-
-
-def pixelate_region(frame: np.ndarray, box: Tuple[int, int, int, int], blocks: int = 10) -> np.ndarray:
-    x, y, w, h = box
-    if w <= 0 or h <= 0:
-        return frame
-
-    roi = frame[y:y + h, x:x + w]
-    if roi.size == 0:
-        return frame
-
-    small = cv2.resize(roi, (blocks, blocks), interpolation=cv2.INTER_LINEAR)
-    pixelated = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
-    frame[y:y + h, x:x + w] = pixelated
-    return frame
-
-
-def merge_audio_with_video(original_video_path: str, processed_video_no_audio_path: str, final_output_path: str) -> bool:
-    try:
-        from moviepy.editor import VideoFileClip
-    except ImportError:
-        from moviepy.video.io.VideoFileClip import VideoFileClip
-
-    original_clip = None
-    processed_clip = None
-    try:
-        original_clip = VideoFileClip(original_video_path)
-        processed_clip = VideoFileClip(processed_video_no_audio_path)
-
-        if original_clip.audio is not None:
-            final_clip = processed_clip.set_audio(original_clip.audio)
-            final_clip.write_videofile(
-                final_output_path,
-                codec="libx264",
-                audio_codec="aac",
-                verbose=False,
-                logger=None,
-            )
-            final_clip.close()
-            return True
-        else:
-            processed_clip.write_videofile(
-                final_output_path,
-                codec="libx264",
-                verbose=False,
-                logger=None,
-            )
-            return False
-    finally:
-        if original_clip is not None:
-            original_clip.close()
-        if processed_clip is not None:
-            processed_clip.close()
-
-
-def cleanup_temp_files(*paths: str) -> None:
-    for p in paths:
+def ensure_model(path):
+    """Download a missing OpenCV Zoo model once and verify its checksum."""
+    with _MODEL_LOCK:
+        if path.is_file():
+            return
+        directory, expected = _MODEL_SOURCES[path]
+        url = f"https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/{directory}/{path.name}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
         try:
-            if p and os.path.exists(p):
-                os.remove(p)
-        except OSError:
-            pass
+            digest = hashlib.sha256()
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+                temporary = output.name
+                with urllib.request.urlopen(url, timeout=120) as response:
+                    while chunk := response.read(1024 * 1024):
+                        output.write(chunk)
+                        digest.update(chunk)
+            if digest.hexdigest() != expected:
+                raise ValueError("Downloaded face model checksum did not match.")
+            os.replace(temporary, path)
+        finally:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+
+
+@dataclass
+class Detection:
+    box: tuple[int, int, int, int]
+    landmarks: np.ndarray
+
+
+class FaceEngine:
+    """Detect faces with YuNet and optionally compare aligned SFace features."""
+
+    def __init__(self, recognition=False):
+        ensure_model(DETECTOR_MODEL)
+        self.detector = cv2.FaceDetectorYN.create(str(DETECTOR_MODEL), "", (320, 320), 0.8, 0.3, 5000)
+        self.recognizer = None
+        if recognition:
+            ensure_model(RECOGNIZER_MODEL)
+            self.recognizer = cv2.FaceRecognizerSF.create(str(RECOGNIZER_MODEL), "")
+
+    def detect(self, frame):
+        if frame is None or frame.size == 0:
+            return []
+        height, width = frame.shape[:2]
+        scale = min(1.0, 960 / max(width, height))
+        if scale < 1:
+            small = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))))
+        else:
+            small = frame
+        sh, sw = small.shape[:2]
+        # YuNet expects an input size divisible by 32.
+        padded = cv2.copyMakeBorder(small, 0, (-sh) % 32, 0, (-sw) % 32, cv2.BORDER_CONSTANT)
+        self.detector.setInputSize((padded.shape[1], padded.shape[0]))
+        _, faces = self.detector.detect(padded)
+        if faces is None:
+            return []
+        results = []
+        for face in faces:
+            row = face.copy()
+            row[0:14:2] *= width / sw
+            row[1:14:2] *= height / sh
+            x, y, w, h = row[:4]
+            x1, y1 = max(0, int(x)), max(0, int(y))
+            x2, y2 = min(width, math.ceil(x + w)), min(height, math.ceil(y + h))
+            if x2 > x1 and y2 > y1:
+                results.append(Detection((x1, y1, x2 - x1, y2 - y1), row))
+        return results
+
+    def feature(self, frame, detection):
+        if self.recognizer is None:
+            raise RuntimeError("Face recognition was not initialized.")
+        aligned = self.recognizer.alignCrop(frame, detection.landmarks)
+        feature = self.recognizer.feature(aligned).flatten().astype(np.float32)
+        norm = np.linalg.norm(feature)
+        if norm <= 0:
+            raise ValueError("Could not extract a face feature.")
+        return feature / norm
+
+
+def expand_box(box, shape, margin=0.2):
+    x, y, w, h = box
+    height, width = shape[:2]
+    x1, y1 = max(0, int(x - w * margin)), max(0, int(y - h * margin))
+    x2, y2 = min(width, math.ceil(x + w * (1 + margin))), min(height, math.ceil(y + h * (1 + margin)))
+    return x1, y1, max(0, x2 - x1), max(0, y2 - y1)
+
+
+def apply_blur(frame, box, intensity="high", pixelate=False):
+    x, y, w, h = box
+    roi = frame[y:y + h, x:x + w]
+    if roi.size == 0:
+        return
+    if pixelate:
+        blocks = {"low": 16, "medium": 10, "high": 6}.get(intensity, 6)
+        small = cv2.resize(roi, (max(1, min(w, blocks)), max(1, min(h, blocks))), interpolation=cv2.INTER_AREA)
+        roi[:] = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+    else:
+        fraction = {"low": 0.20, "medium": 0.35, "high": 0.55}.get(intensity, 0.55)
+        kernel = min(151, max(3, int(min(w, h) * fraction) | 1))
+        roi[:] = cv2.GaussianBlur(roi, (kernel, kernel), 0)
+
+
+def thumbnail(frame, box):
+    x, y, w, h = expand_box(box, frame.shape, 0.12)
+    return cv2.resize(frame[y:y + h, x:x + w], (120, 120))
+
+
+def export_video(original_path, silent_path, output_path):
+    """Encode H.264/AAC and preserve the first source audio track when present."""
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(silent_path), "-i", str(original_path),
+        "-map", "0:v:0", "-map", "1:a:0?",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "22",
+        "-pix_fmt", "yuv420p", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+        "-c:a", "aac", "-movflags", "+faststart", str(output_path),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    if result.returncode:
+        raise RuntimeError("Video export failed: " + result.stderr.strip()[-1200:])
+    probe = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(original_path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    return "Audio:" in probe.stderr
