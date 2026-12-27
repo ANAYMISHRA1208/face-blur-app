@@ -17,7 +17,7 @@ class UniqueFace:
 
 class FaceDatabase:
     """Store several observations per person for matching after a gap."""
-    def __init__(self, threshold=0.45, detection_confidence=0.70):
+    def __init__(self, threshold=0.45, detection_confidence=0.65):
         self.threshold = threshold
         self.detection_confidence = detection_confidence
         self.faces = []
@@ -173,7 +173,7 @@ def _fps(cap):
 
 
 def extract_unique_faces(video_path, sample_every_n_frames=2, threshold=0.45, progress_callback=None,
-                         detection_confidence=0.70):
+                         detection_confidence=0.65):
     if sample_every_n_frames < 1:
         raise ValueError("Frame sampling interval must be at least 1.")
     engine = FaceEngine(recognition=True, detection_confidence=detection_confidence)
