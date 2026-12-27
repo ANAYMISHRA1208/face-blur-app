@@ -129,8 +129,9 @@ def selective(intensity, pixelate):
         st.session_state.selective_hash = digest
 
     left, right = st.columns(2)
-    interval = left.slider("Scan every Nth frame", 1, 60, 15)
-    threshold = right.slider("Face match threshold (higher = stricter)", 0.30, 0.75, 0.45, 0.01)
+    interval = left.slider("Scan interval (frames)", 1, 3, 2)
+    threshold = right.slider("Match threshold after gaps", 0.30, 0.65, 0.40, 0.01)
+    st.caption("Continuous tracking helps keep changing angles together. A lower threshold may merge more entries after a gap.")
     settings = (interval, threshold)
     if st.button("1. Scan for faces"):
         progress = st.progress(0.0, text="Scanning…")
@@ -162,6 +163,19 @@ def selective(intensity, pixelate):
             st.image(cv2.cvtColor(face.thumbnail, cv2.COLOR_BGR2RGB), caption=f"Person {face.face_id}")
             if st.checkbox(f"Blur Person {face.face_id}", key=f"select_{generation}_{face.face_id}"):
                 selected.append(face.face_id)
+    if len(db.faces) > 1:
+        with st.expander("Merge duplicate face entries"):
+            st.caption("Select entries you recognize as the same person. Merging resets the blur selections.")
+            duplicates = st.multiselect(
+                "Entries to merge", [face.face_id for face in db.faces],
+                format_func=lambda face_id: f"Person {face_id}",
+                key=f"merge_{generation}",
+            )
+            if st.button("Merge selected entries", disabled=len(duplicates) < 2):
+                db.merge_faces(duplicates)
+                st.session_state.scan_generation += 1
+                st.session_state.pop("selective_result", None)
+                st.rerun()
     st.subheader("3. Export video")
     result_key = (digest, generation, tuple(selected), intensity, pixelate)
     if st.button("Apply selective blur", disabled=not selected):

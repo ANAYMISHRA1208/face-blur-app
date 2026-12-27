@@ -1,4 +1,4 @@
-"""Automatic and selective video processing."""
+"""Automatic and selective video processing with temporal face tracking."""
 from dataclasses import dataclass, field
 import math
 
@@ -16,33 +16,162 @@ class UniqueFace:
 
 
 class FaceDatabase:
-    """Match normalized face embeddings by cosine similarity."""
-    def __init__(self, threshold=0.45):
+    """Store several observations per person for matching after a gap."""
+    def __init__(self, threshold=0.40):
         self.threshold = threshold
         self.faces = []
+        self._next_id = 1
 
-    def match(self, feature):
-        best_id, best_score = None, -1.0
-        for face in self.faces:
-            score = max(float(np.dot(feature, sample)) for sample in face.features)
-            if score > best_score:
-                best_id, best_score = face.face_id, score
-        return best_id if best_score >= self.threshold else None
+    def score(self, face, feature):
+        return max(float(np.dot(feature, sample)) for sample in face.features)
 
-    def add_or_update(self, feature, image):
-        face_id = self.match(feature)
+    def match(self, feature, excluded=()):
+        candidates = [(self.score(face, feature), face.face_id)
+                      for face in self.faces if face.face_id not in excluded]
+        if not candidates:
+            return None
+        score, face_id = max(candidates)
+        return face_id if score >= self.threshold else None
+
+    def get(self, face_id):
+        return next((face for face in self.faces if face.face_id == face_id), None)
+
+    def remember(self, face_id, feature):
+        face = self.get(face_id)
+        if face is not None and len(face.features) < 8 and self.score(face, feature) < 0.95:
+            face.features.append(feature.copy())
+
+    def add_or_update(self, feature, image, excluded=()):
+        face_id = self.match(feature, excluded)
         if face_id is None:
-            face_id = len(self.faces) + 1
-            self.faces.append(UniqueFace(face_id, image, [feature]))
+            face_id = self._next_id
+            self._next_id += 1
+            self.faces.append(UniqueFace(face_id, image, [feature.copy()]))
         else:
-            face = self.faces[face_id - 1]
-            # Retain a small set of varied observations.
-            if len(face.features) < 5 and max(float(np.dot(feature, f)) for f in face.features) < 0.95:
-                face.features.append(feature)
+            self.remember(face_id, feature)
         return face_id
 
+    def merge_faces(self, ids):
+        """Combine user-confirmed duplicate entries and retain the lowest ID."""
+        ids = set(ids)
+        if len(ids) < 2 or any(self.get(i) is None for i in ids):
+            raise ValueError("Select at least two existing face entries.")
+        keep = min(ids)
+        target = self.get(keep)
+        samples = [f.copy() for face in self.faces if face.face_id in ids for f in face.features]
+        # Keep a spread of observations from the merged entries.
+        if len(samples) > 8:
+            samples = [samples[i] for i in np.linspace(0, len(samples) - 1, 8, dtype=int)]
+        target.features = samples
+        self.faces = [face for face in self.faces if face.face_id not in ids or face.face_id == keep]
+        return keep
 
-def extract_unique_faces(video_path, sample_every_n_frames=15, threshold=0.45, progress_callback=None):
+
+def _center(box):
+    x, y, w, h = box
+    return np.array([x + w / 2, y + h / 2], dtype=float)
+
+
+def _iou(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    overlap = max(0, min(ax + aw, bx + bw) - max(ax, bx)) * max(0, min(ay + ah, by + bh) - max(ay, by))
+    return overlap / max(1, aw * ah + bw * bh - overlap)
+
+
+@dataclass
+class Track:
+    box: tuple
+    feature: np.ndarray
+    frame_index: int
+    velocity: np.ndarray = field(default_factory=lambda: np.zeros(2))
+
+
+class FaceTracker:
+    """Associate nearby observations over time, then reidentify after gaps."""
+    def __init__(self, db, fps=25):
+        self.db = db
+        self.max_gap = max(3, round(fps * 0.5))
+        self.tracks = {}
+        self.previous_scene = None
+
+    def observe_scene(self, frame):
+        small = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        if self.previous_scene is not None:
+            difference = float(cv2.absdiff(gray, self.previous_scene).mean())
+            if difference > 45:
+                self.tracks.clear()
+        self.previous_scene = gray
+
+    def assign(self, detections, features, frame_index, images=None, create=False):
+        self.tracks = {i: t for i, t in self.tracks.items()
+                       if 0 < frame_index - t.frame_index <= self.max_gap}
+        assigned = {}
+        used = set()
+        candidates = []
+        for face_id, track in self.tracks.items():
+            gap = frame_index - track.frame_index
+            x, y, w, h = track.box
+            shift = np.clip(track.velocity * gap, [-w, -h], [w, h])
+            predicted = (x + shift[0], y + shift[1], w, h)
+            for j, (detection, feature) in enumerate(zip(detections, features)):
+                box = detection.box
+                ratio = min(w, box[2]) / max(w, box[2], 1) * min(h, box[3]) / max(h, box[3], 1)
+                if ratio < 0.35:
+                    continue
+                overlap = _iou(predicted, box)
+                distance = np.linalg.norm(_center(predicted) - _center(box)) / max(1, math.sqrt(w * h))
+                similarity = float(np.dot(track.feature, feature))
+                # A strong spatial match allows a gradual change in head pose.
+                if (overlap >= 0.55 and similarity >= 0.05) or (
+                    (overlap >= 0.15 or distance < 0.55) and similarity >= 0.22
+                ):
+                    score = 0.55 * similarity + 0.35 * overlap + 0.10 * max(0, 1 - distance)
+                    candidates.append((score, face_id, j))
+        for _, face_id, j in sorted(candidates, reverse=True):
+            if face_id not in used and j not in assigned:
+                assigned[j] = face_id
+                used.add(face_id)
+
+        # Match remaining detections against stored observations, one person per frame.
+        global_candidates = []
+        for j, feature in enumerate(features):
+            if j in assigned:
+                continue
+            for face in self.db.faces:
+                if face.face_id not in used:
+                    score = self.db.score(face, feature)
+                    if score >= self.db.threshold:
+                        global_candidates.append((score, face.face_id, j))
+        for _, face_id, j in sorted(global_candidates, reverse=True):
+            if face_id not in used and j not in assigned:
+                assigned[j] = face_id
+                used.add(face_id)
+        if create:
+            for j, feature in enumerate(features):
+                if j not in assigned:
+                    assigned[j] = self.db.add_or_update(feature, images[j], excluded=used)
+                    used.add(assigned[j])
+        for j, face_id in assigned.items():
+            previous = self.tracks.get(face_id)
+            velocity = np.zeros(2)
+            if previous is not None:
+                gap = frame_index - previous.frame_index
+                measured = (_center(detections[j].box) - _center(previous.box)) / gap
+                velocity = 0.5 * previous.velocity + 0.5 * measured
+            self.tracks[face_id] = Track(detections[j].box, features[j], frame_index, velocity)
+            if create:
+                self.db.remember(face_id, features[j])
+        return [assigned.get(j) for j in range(len(detections))]
+
+
+def _fps(cap):
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    return fps if math.isfinite(fps) and fps > 0 else 25.0
+
+
+def extract_unique_faces(video_path, sample_every_n_frames=15, threshold=0.40, progress_callback=None):
     if sample_every_n_frames < 1:
         raise ValueError("Frame sampling interval must be at least 1.")
     engine = FaceEngine(recognition=True)
@@ -51,18 +180,21 @@ def extract_unique_faces(video_path, sample_every_n_frames=15, threshold=0.45, p
     try:
         if not cap.isOpened():
             raise ValueError("Could not open the uploaded video.")
+        tracker = FaceTracker(db, _fps(cap))
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        # Spread a maximum of roughly 600 samples across the full video.
-        stride = max(sample_every_n_frames, math.ceil(total / 600) if total > 0 else 1)
+        # Keep short intervals for continuity even when the user samples sparsely.
+        stride = min(sample_every_n_frames, 3)
         index = 0
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
             if index % stride == 0:
-                for detection in engine.detect(frame):
-                    feature = engine.feature(frame, detection)
-                    db.add_or_update(feature, thumbnail(frame, detection.box))
+                tracker.observe_scene(frame)
+                detections = engine.detect(frame)
+                features = [engine.feature(frame, d) for d in detections]
+                images = [thumbnail(frame, d.box) for d in detections]
+                tracker.assign(detections, features, index, images, create=True)
                 if progress_callback and total > 0:
                     progress_callback(min(index / total, 1.0))
             index += 1
@@ -83,9 +215,8 @@ def _process_video(video_path, output_path, db=None, selected_ids=None, intensit
     try:
         if not cap.isOpened():
             raise ValueError("Could not open the uploaded video.")
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        if not math.isfinite(fps) or fps <= 0:
-            fps = 25.0
+        fps = _fps(cap)
+        tracker = FaceTracker(db, fps) if db is not None else None
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -102,11 +233,15 @@ def _process_video(video_path, output_path, db=None, selected_ids=None, intensit
             ok, frame = cap.read()
             if not ok:
                 break
-            # Match against the untouched frame before applying any blur.
-            boxes = []
-            for detection in engine.detect(frame):
-                if db is None or db.match(engine.feature(frame, detection)) in selected_ids:
-                    boxes.append(expand_box(detection.box, frame.shape))
+            detections = engine.detect(frame)
+            if tracker is None:
+                ids = [None] * len(detections)
+            else:
+                tracker.observe_scene(frame)
+                features = [engine.feature(frame, d) for d in detections]
+                ids = tracker.assign(detections, features, index)
+            boxes = [expand_box(d.box, frame.shape) for d, face_id in zip(detections, ids)
+                     if tracker is None or face_id in selected_ids]
             for box in boxes:
                 apply_blur(frame, box, intensity, pixelate)
             if frame.shape[:2] != (height, width):
