@@ -130,15 +130,17 @@ def selective(intensity, pixelate):
 
     left, right = st.columns(2)
     interval = left.slider("Scan interval (frames)", 1, 3, 2)
-    threshold = right.slider("Match threshold after gaps", 0.30, 0.65, 0.40, 0.01)
+    threshold = right.slider("Match threshold after gaps", 0.30, 0.65, 0.45, 0.01)
     st.caption("Continuous tracking helps keep changing angles together. A lower threshold may merge more entries after a gap.")
-    settings = (interval, threshold)
+    detection_confidence = st.slider("Detection confidence (lower finds more faces)", 0.55, 0.90, 0.70, 0.05)
+    settings = (interval, threshold, detection_confidence)
     if st.button("1. Scan for faces"):
         progress = st.progress(0.0, text="Scanning…")
         try:
             db = extract_unique_faces(
                 st.session_state.selective_path, interval, threshold,
                 lambda p: progress.progress(min(1.0, p), text=f"Scanning… {int(p * 100)}%"),
+                detection_confidence=detection_confidence,
             )
             st.session_state.face_db = db
             st.session_state.scan_settings = settings

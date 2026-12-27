@@ -13,7 +13,7 @@ from utils import FaceEngine, apply_blur, expand_box
 
 
 class FakeEngine:
-    def __init__(self, recognition=False):
+    def __init__(self, recognition=False, **kwargs):
         self.recognition = recognition
 
     def detect(self, frame):

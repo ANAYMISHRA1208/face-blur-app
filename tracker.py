@@ -17,8 +17,9 @@ class UniqueFace:
 
 class FaceDatabase:
     """Store several observations per person for matching after a gap."""
-    def __init__(self, threshold=0.40):
+    def __init__(self, threshold=0.45, detection_confidence=0.70):
         self.threshold = threshold
+        self.detection_confidence = detection_confidence
         self.faces = []
         self._next_id = 1
 
@@ -171,11 +172,12 @@ def _fps(cap):
     return fps if math.isfinite(fps) and fps > 0 else 25.0
 
 
-def extract_unique_faces(video_path, sample_every_n_frames=15, threshold=0.40, progress_callback=None):
+def extract_unique_faces(video_path, sample_every_n_frames=2, threshold=0.45, progress_callback=None,
+                         detection_confidence=0.70):
     if sample_every_n_frames < 1:
         raise ValueError("Frame sampling interval must be at least 1.")
-    engine = FaceEngine(recognition=True)
-    db = FaceDatabase(threshold)
+    engine = FaceEngine(recognition=True, detection_confidence=detection_confidence)
+    db = FaceDatabase(threshold, detection_confidence)
     cap = cv2.VideoCapture(str(video_path))
     try:
         if not cap.isOpened():
@@ -209,7 +211,8 @@ def extract_unique_faces(video_path, sample_every_n_frames=15, threshold=0.40, p
 
 def _process_video(video_path, output_path, db=None, selected_ids=None, intensity="high",
                    pixelate=False, progress_callback=None):
-    engine = FaceEngine(recognition=db is not None)
+    engine = FaceEngine(recognition=db is not None,
+                        detection_confidence=db.detection_confidence if db is not None else 0.8)
     cap = cv2.VideoCapture(str(video_path))
     writer = None
     try:

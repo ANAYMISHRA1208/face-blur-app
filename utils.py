@@ -63,9 +63,9 @@ class Detection:
 class FaceEngine:
     """Detect faces with YuNet and optionally compare aligned SFace features."""
 
-    def __init__(self, recognition=False):
+    def __init__(self, recognition=False, detection_confidence=0.8):
         ensure_model(DETECTOR_MODEL)
-        self.detector = cv2.FaceDetectorYN.create(str(DETECTOR_MODEL), "", (320, 320), 0.8, 0.3, 5000)
+        self.detector = cv2.FaceDetectorYN.create(str(DETECTOR_MODEL), "", (320, 320), detection_confidence, 0.3, 5000)
         self.recognizer = None
         if recognition:
             ensure_model(RECOGNIZER_MODEL)
