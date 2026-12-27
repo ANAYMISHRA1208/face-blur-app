@@ -31,14 +31,15 @@ def blur_photo(data, intensity, pixelate):
     return encoded.tobytes(), len(detections)
 
 
-def render_video(input_path, folder, intensity, pixelate, progress, db=None, selected=None):
+def render_video(input_path, folder, intensity, pixelate, progress, db=None, selected=None, blur_uncertain=True):
     silent = Path(folder) / "silent.mp4"
     final = Path(folder) / "result.mp4"
     callback = lambda p: progress.progress(min(0.9, p * 0.9), text=f"Processing frames… {int(p * 100)}%")
     if db is None:
         process_video_auto_blur(input_path, silent, intensity, pixelate, callback)
     else:
-        process_video_selective(input_path, silent, db, selected, intensity, pixelate, callback)
+        process_video_selective(input_path, silent, db, selected, intensity, pixelate, callback,
+                                blur_uncertain=blur_uncertain)
     progress.progress(0.92, text="Encoding video and audio…")
     audio = export_video(input_path, silent, final)
     result = final.read_bytes()
@@ -178,14 +179,16 @@ def selective(intensity, pixelate):
                 st.session_state.scan_generation += 1
                 st.session_state.pop("selective_result", None)
                 st.rerun()
+    blur_uncertain = st.checkbox("Also blur faces that cannot be confidently matched", value=True)
+    st.caption("Extra coverage may blur additional faces. Review the exported video frame by frame when privacy matters.")
     st.subheader("3. Export video")
-    result_key = (digest, generation, tuple(selected), intensity, pixelate)
+    result_key = (digest, generation, tuple(selected), intensity, pixelate, blur_uncertain)
     if st.button("Apply selective blur", disabled=not selected):
         progress = st.progress(0.0)
         try:
             with tempfile.TemporaryDirectory() as folder:
                 result = render_video(st.session_state.selective_path, folder, intensity, pixelate,
-                                      progress, db, selected)
+                                      progress, db, selected, blur_uncertain)
             st.session_state.selective_result = (result_key, result)
         except Exception as exc:
             st.error(f"Video processing failed: {exc}")
@@ -223,3 +226,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
