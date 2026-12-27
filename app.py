@@ -7,9 +7,9 @@ import cv2
 import numpy as np
 import streamlit as st
 
-from face_scan import scan_faces
-from tracker import process_video_auto_blur, process_video_selective
-from utils import FaceEngine, apply_face_effect, export_video
+from face_core.search import scan_faces
+from face_core.pipeline import process_video_auto_blur, process_video_selective
+from face_core.media import FaceEngine, apply_face_effect, export_video
 
 st.set_page_config(page_title="Face Blur Studio", page_icon="🫥", layout="centered")
 

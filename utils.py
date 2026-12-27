@@ -133,51 +133,6 @@ def apply_blur(frame, box, intensity="high", pixelate=False):
         roi[:] = cv2.GaussianBlur(roi, (kernel, kernel), 0)
 
 
-def apply_face_effect(frame, box, options, temporal_margin=0.20):
-    """Apply a configurable effect while fully covering the detected face box."""
-    padding = max(0, options.get("padding", 0.25)) + max(0, temporal_margin - 0.20)
-    x, y, w, h = expand_box(box, frame.shape, padding)
-    if w < 1 or h < 1:
-        return
-    roi = frame[y:y + h, x:x + w]
-    strength = min(100, max(20, options.get("strength", 90)))
-    if options.get("style") == "Pixelate":
-        blocks = max(2, round(18 - 0.15 * strength))
-        small = cv2.resize(roi, (min(w, blocks), min(h, blocks)), interpolation=cv2.INTER_AREA)
-        effect = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
-    else:
-        kernel = min(151, max(3, int(min(w, h) * (0.12 + strength * 0.0045)) | 1))
-        effect = cv2.GaussianBlur(roi, (kernel, kernel), 0)
-    mask = np.zeros((h, w), np.uint8)
-    shape = options.get("shape", "Rounded")
-    if shape == "Oval":
-        cv2.ellipse(mask, ((w - 1) // 2, (h - 1) // 2),
-                    (max(1, w // 2), max(1, h // 2)), 0, 0, 360, 255, -1)
-    elif shape == "Rounded":
-        radius = min(w, h) // 5
-        cv2.rectangle(mask, (radius, 0), (w - 1 - radius, h - 1), 255, -1)
-        cv2.rectangle(mask, (0, radius), (w - 1, h - 1 - radius), 255, -1)
-        for cx in (radius, w - 1 - radius):
-            for cy in (radius, h - 1 - radius):
-                cv2.circle(mask, (cx, cy), radius, 255, -1)
-    else:
-        mask.fill(255)
-    feather = min(w, h) * max(0, options.get("feather", 0.10))
-    if feather > 0:
-        # A zero border also makes feathering work for a rectangular mask.
-        padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
-        distance = cv2.distanceTransform(padded, cv2.DIST_L2, 3)[1:-1, 1:-1]
-        alpha = np.minimum(1.0, distance / feather) * (mask > 0)
-    else:
-        alpha = (mask > 0).astype(np.float32)
-    bx, by, bw, bh = box
-    x1, y1 = max(0, math.floor(bx - x)), max(0, math.floor(by - y))
-    x2, y2 = min(w, math.ceil(bx + bw - x)), min(h, math.ceil(by + bh - y))
-    alpha[y1:y2, x1:x2] = 1.0
-    alpha = alpha[..., None]
-    roi[:] = np.clip(effect * alpha + roi * (1 - alpha), 0, 255).astype(np.uint8)
-
-
 def thumbnail(frame, box):
     x, y, w, h = expand_box(box, frame.shape, 0.12)
     return cv2.resize(frame[y:y + h, x:x + w], (120, 120))

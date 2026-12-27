@@ -75,10 +75,10 @@ class MaskTrack:
 
 class MaskPlan:
     """Build compact tracks, interpolate gaps and pad each track's ends."""
-    def __init__(self, fps, padding_seconds=0.5, max_gap_seconds=1.25):
+    def __init__(self, fps):
         self.fps = fps
-        self.padding = max(1, math.ceil(fps * padding_seconds))
-        self.max_gap = max(2, math.ceil(fps * max_gap_seconds))
+        self.padding = max(1, math.ceil(fps * 0.5))
+        self.max_gap = max(2, math.ceil(fps * 1.25))
         self.tracks = []
         self.active = []
         self.scene_tracks = []

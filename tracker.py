@@ -5,7 +5,7 @@ import math
 import cv2
 import numpy as np
 
-from utils import FaceEngine, apply_blur, apply_face_effect, expand_box, thumbnail
+from utils import FaceEngine, apply_blur, expand_box, thumbnail
 from temporal_masks import MaskPlan
 
 
@@ -216,15 +216,7 @@ def extract_unique_faces(video_path, sample_every_n_frames=2, threshold=0.45, pr
         cap.release()
 
 
-def should_blur_face(db, face_id, feature, selected, blur_uncertain, keep_selected=False):
-    if keep_selected:
-        face = db.get(face_id)
-        if face_id not in selected or face is None:
-            return True
-        own_score = db.score(face, feature)
-        other_scores = [db.score(f, feature) for f in db.faces if f.face_id != face_id]
-        return (own_score < db.threshold + 0.05 or
-                bool(other_scores and own_score - max(other_scores) < 0.08))
+def should_blur_face(db, face_id, feature, selected, blur_uncertain):
     if face_id in selected:
         return True
     if not blur_uncertain:
@@ -242,18 +234,17 @@ def should_blur_face(db, face_id, feature, selected, blur_uncertain, keep_select
                 and own_score - max(selected_scores) < 0.10)
 
 
-def plan_video_masks(video_path, db=None, selected_ids=None, blur_uncertain=True, progress_callback=None,
-                     keep_selected=False, tracking_options=None, detection_confidence=0.8):
+def plan_video_masks(video_path, db=None, selected_ids=None, blur_uncertain=True, progress_callback=None):
     """Inspect every frame before rendering so gaps can be filled in both directions."""
     engine = FaceEngine(recognition=db is not None,
-                        detection_confidence=db.detection_confidence if db is not None else detection_confidence)
+                        detection_confidence=db.detection_confidence if db is not None else 0.8)
     cap = cv2.VideoCapture(str(video_path))
     try:
         if not cap.isOpened():
             raise ValueError("Could not open the uploaded video.")
         fps = _fps(cap)
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        plan = MaskPlan(fps, **(tracking_options or {}))
+        plan = MaskPlan(fps)
         tracker = FaceTracker(db, fps) if db is not None else None
         selected = set(selected_ids or ())
         index = 0
@@ -270,7 +261,7 @@ def plan_video_masks(video_path, db=None, selected_ids=None, blur_uncertain=True
                 ids = tracker.assign(detections, features, index, reject_ambiguous=True)
                 observations = [(d.box, face_id if face_id in selected else None)
                                 for d, face_id, feature in zip(detections, ids, features)
-                                if should_blur_face(db, face_id, feature, selected, blur_uncertain, keep_selected)]
+                                if should_blur_face(db, face_id, feature, selected, blur_uncertain)]
             plan.add_frame(index, frame, observations)
             index += 1
             if progress_callback and total > 0:
@@ -284,10 +275,8 @@ def plan_video_masks(video_path, db=None, selected_ids=None, blur_uncertain=True
 
 
 def _process_video(video_path, output_path, db=None, selected_ids=None, intensity="high",
-                   pixelate=False, progress_callback=None, blur_uncertain=True,
-                   keep_selected=False, blur_options=None, tracking_options=None, detection_confidence=0.8):
-    plan = plan_video_masks(video_path, db, selected_ids, blur_uncertain, progress_callback,
-                            keep_selected, tracking_options, detection_confidence)
+                   pixelate=False, progress_callback=None, blur_uncertain=True):
+    plan = plan_video_masks(video_path, db, selected_ids, blur_uncertain, progress_callback)
     cap = cv2.VideoCapture(str(video_path))
     writer = None
     try:
@@ -313,10 +302,7 @@ def _process_video(video_path, output_path, db=None, selected_ids=None, intensit
                 raise ValueError("Video dimensions changed during processing.")
             # Includes interpolated and padded masks on frames without a detection.
             for box, margin in plan.boxes_at(index):
-                if blur_options is None:
-                    apply_blur(frame, expand_box(box, frame.shape, margin), intensity, pixelate)
-                else:
-                    apply_face_effect(frame, box, blur_options, margin)
+                apply_blur(frame, expand_box(box, frame.shape, margin), intensity, pixelate)
             if out_width != width or out_height != height:
                 frame = cv2.copyMakeBorder(frame, 0, out_height - height, 0, out_width - width, cv2.BORDER_REPLICATE)
             writer.write(frame)
@@ -334,17 +320,13 @@ def _process_video(video_path, output_path, db=None, selected_ids=None, intensit
     return output_path
 
 
-def process_video_auto_blur(video_path, output_path, blur_intensity="high", use_pixelate=False, progress_callback=None,
-                            blur_options=None, tracking_options=None, detection_confidence=0.8):
+def process_video_auto_blur(video_path, output_path, blur_intensity="high", use_pixelate=False, progress_callback=None):
     return _process_video(video_path, output_path, intensity=blur_intensity, pixelate=use_pixelate,
-                          progress_callback=progress_callback, blur_options=blur_options,
-                          tracking_options=tracking_options, detection_confidence=detection_confidence)
+                          progress_callback=progress_callback)
 
 
 def process_video_selective(video_path, output_path, db, selected_ids, blur_intensity="high",
-                            use_pixelate=False, progress_callback=None, blur_uncertain=True,
-                            keep_selected=False, blur_options=None, tracking_options=None):
+                            use_pixelate=False, progress_callback=None, blur_uncertain=True):
     return _process_video(video_path, output_path, db=db, selected_ids=selected_ids,
                           intensity=blur_intensity, pixelate=use_pixelate, progress_callback=progress_callback,
-                          blur_uncertain=blur_uncertain, keep_selected=keep_selected,
-                          blur_options=blur_options, tracking_options=tracking_options)
+                          blur_uncertain=blur_uncertain)

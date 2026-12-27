@@ -4,9 +4,9 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from face_scan import FaceScan, Observation
-from tracker import FaceDatabase, should_blur_face
-from utils import apply_face_effect
+from face_core.search import FaceScan, Observation
+from face_core.pipeline import FaceDatabase, should_blur_face
+from face_core.media import apply_face_effect
 
 
 class SimpleControlsTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class SimpleControlsTests(unittest.TestCase):
             (0, 0, [Observation((0, 0, 20, 20), a, image.tobytes())]),
             (25, 0, [Observation((0, 0, 20, 20), b, image.tobytes())]),
         ])
-        with patch("face_scan.FaceEngine", side_effect=AssertionError("Unexpected rescan")):
+        with patch("face_core.search.FaceEngine", side_effect=AssertionError("Unexpected rescan")):
             self.assertEqual(len(scan.group(0.5).faces), 1)
             self.assertEqual(len(scan.group(0.7).faces), 2)
 
