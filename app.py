@@ -188,6 +188,17 @@ def main():
     pixelate = st.sidebar.checkbox("Use pixelation")
     st.sidebar.markdown("[Report a bug on GitHub](https://github.com/ANAYMISHRA1208/face-blur-app/issues/new)")
     st.sidebar.caption("Please avoid attaching private photos or videos to public issues.")
+    if st.sidebar.button("Run diagnostics"):
+        try:
+            with st.spinner("Checking face models and video encoder…"):
+                engine = FaceEngine(recognition=True)
+                engine.detect(np.zeros((320, 320, 3), dtype=np.uint8))
+                import imageio_ffmpeg
+                imageio_ffmpeg.get_ffmpeg_exe()
+            st.sidebar.success("Face models and video encoder loaded successfully.")
+        except Exception as exc:
+            st.sidebar.error(f"Diagnostics failed: {exc}")
+
     if mode == "Automatic blur":
         automatic(intensity, pixelate)
     else:
