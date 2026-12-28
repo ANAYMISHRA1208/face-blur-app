@@ -88,8 +88,11 @@ class MaskPlan:
         self.events = []
         self.render_active = []
         self.event_index = 0
+        self.protected = {}
 
-    def add_frame(self, index, frame, observations):
+    def add_frame(self, index, frame, observations, protected_boxes=()):
+        if protected_boxes:
+            self.protected[index] = tuple(protected_boxes)
         gray = cv2.cvtColor(cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         histogram = np.bincount((gray.ravel() // 16), minlength=16).astype(float) / gray.size
         cut = False
@@ -105,6 +108,10 @@ class MaskPlan:
         self.previous_scene = gray
         self.previous_histogram = histogram
         self.active = [t for t in self.active if index - t.frames[-1] <= self.max_gap]
+        if protected_boxes:
+            # Do not join a target track across a clearly different person.
+            self.active = [t for t in self.active
+                           if not any(_iou(t.predict(index), box) >= 0.35 for box in protected_boxes)]
         candidates = []
         for i, track in enumerate(self.active):
             predicted = track.predict(index)

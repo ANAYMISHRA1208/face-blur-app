@@ -1,12 +1,83 @@
 """Automatic and selective video processing with temporal face tracking."""
 from dataclasses import dataclass, field
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import math
+import os
+from pathlib import Path
+import threading
 
 import cv2
 import numpy as np
 
 from .media import FaceEngine, apply_blur, apply_face_effect, expand_box, thumbnail
 from .masks import MaskPlan
+from .stream_writer import FFmpegWriter
+
+_PARALLEL_JOB = threading.BoundedSemaphore(1)
+
+
+def _inference_workers():
+    """Use at most two engines, and respect a container's CPU quota."""
+    count = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            count = min(count, max(1, int(quota) // int(period)))
+    except (OSError, ValueError):
+        pass
+    return min(2, count)
+
+
+def _frame_observations(cap, recognition, confidence, cached):
+    """Infer in parallel, yielding frames in order with bounded memory."""
+    workers = _inference_workers()
+    parallel = workers > 1 and _PARALLEL_JOB.acquire(blocking=False)
+    pool = ThreadPoolExecutor(max_workers=workers) if parallel else None
+    local = threading.local()
+
+    def infer(frame):
+        if not hasattr(local, "engine"):
+            local.engine = FaceEngine(recognition=recognition, detection_confidence=confidence)
+        detections = local.engine.detect(frame)
+        features = [local.engine.feature(frame, d) for d in detections] if recognition else None
+        return detections, features
+
+    def resolve(task):
+        return task.result() if hasattr(task, "result") else task
+
+    pending = deque()
+    previous_frame = previous_task = None
+    index = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if index in cached:
+                saved = cached[index]
+                task = (saved, [o.feature for o in saved])
+            elif (previous_frame is not None and frame.shape == previous_frame.shape
+                  and cv2.norm(frame, previous_frame, cv2.NORM_INF) == 0):
+                task = previous_task
+            else:
+                task = pool.submit(infer, frame) if pool else infer(frame)
+            pending.append((index, frame, task))
+            previous_frame, previous_task = frame, task
+            index += 1
+            if len(pending) >= (workers if parallel else 1):
+                i, image, work = pending.popleft()
+                detections, features = resolve(work)
+                yield i, image, detections, features
+        while pending:
+            i, image, work = pending.popleft()
+            detections, features = resolve(work)
+            yield i, image, detections, features
+    finally:
+        if pool:
+            pool.shutdown(wait=True, cancel_futures=True)
+        if parallel:
+            _PARALLEL_JOB.release()
 
 
 @dataclass
@@ -216,6 +287,21 @@ def extract_unique_faces(video_path, sample_every_n_frames=2, threshold=0.45, pr
         cap.release()
 
 
+def selection_match(db, feature, selected, tracked_id=None):
+    """Return a supported selected ID and whether another person is clearly identified."""
+    scores = [(db.score(face, feature), face.face_id) for face in db.faces]
+    chosen = [(score, fid) for score, fid in scores if fid in selected]
+    others = [score for score, fid in scores if fid not in selected]
+    best_score, best_id = max(chosen, default=(-1.0, None))
+    other_score = max(others, default=-1.0)
+    # Position alone cannot establish identity. Require evidence from the face too.
+    minimum = db.threshold - 0.04 if best_id == tracked_id else db.threshold
+    if best_id is not None and best_score >= minimum and best_score - other_score >= 0.06:
+        return best_id, False
+    other = other_score >= db.threshold and other_score - best_score >= 0.06
+    return None, other
+
+
 def should_blur_face(db, face_id, feature, selected, blur_uncertain, keep_selected=False):
     if keep_selected:
         face = db.get(face_id)
@@ -225,10 +311,11 @@ def should_blur_face(db, face_id, feature, selected, blur_uncertain, keep_select
         other_scores = [db.score(f, feature) for f in db.faces if f.face_id != face_id]
         return (own_score < db.threshold + 0.05 or
                 bool(other_scores and own_score - max(other_scores) < 0.08))
+    if not blur_uncertain:
+        matched, _ = selection_match(db, feature, selected, face_id)
+        return matched is not None
     if face_id in selected:
         return True
-    if not blur_uncertain:
-        return False
     if face_id is None:
         return True
     face = db.get(face_id)
@@ -243,10 +330,8 @@ def should_blur_face(db, face_id, feature, selected, blur_uncertain, keep_select
 
 
 def plan_video_masks(video_path, db=None, selected_ids=None, blur_uncertain=True, progress_callback=None,
-                     keep_selected=False, tracking_options=None, detection_confidence=0.8):
+                     keep_selected=False, tracking_options=None, detection_confidence=0.8, scan=None):
     """Inspect every frame before rendering so gaps can be filled in both directions."""
-    engine = FaceEngine(recognition=db is not None,
-                        detection_confidence=db.detection_confidence if db is not None else detection_confidence)
     cap = cv2.VideoCapture(str(video_path))
     try:
         if not cap.isOpened():
@@ -256,28 +341,38 @@ def plan_video_masks(video_path, db=None, selected_ids=None, blur_uncertain=True
         plan = MaskPlan(fps, **(tracking_options or {}))
         tracker = FaceTracker(db, fps) if db is not None else None
         selected = set(selected_ids or ())
-        index = 0
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            detections = engine.detect(frame)
+        # Search already inspected these exact frames at the same confidence.
+        cached = ({i: observations for i, _, observations in scan.samples}
+                  if scan is not None and db is not None
+                  and scan.detection_confidence == db.detection_confidence else {})
+        confidence = db.detection_confidence if db is not None else detection_confidence
+        count = 0
+        for index, frame, detections, features in _frame_observations(cap, db is not None, confidence, cached):
+            protected = []
             if tracker is None:
                 observations = [(d.box, None) for d in detections]
             else:
                 tracker.observe_scene(frame)
-                features = [engine.feature(frame, d) for d in detections]
                 ids = tracker.assign(detections, features, index, reject_ambiguous=True)
-                observations = [(d.box, face_id if face_id in selected else None)
-                                for d, face_id, feature in zip(detections, ids, features)
-                                if should_blur_face(db, face_id, feature, selected, blur_uncertain, keep_selected)]
-            plan.add_frame(index, frame, observations)
-            index += 1
+                if not keep_selected and not blur_uncertain:
+                    observations = []
+                    for detection, face_id, feature in zip(detections, ids, features):
+                        matched, other = selection_match(db, feature, selected, face_id)
+                        if matched is not None:
+                            observations.append((detection.box, matched))
+                        elif other:
+                            protected.append(detection.box)
+                else:
+                    observations = [(d.box, face_id if face_id in selected else None)
+                                    for d, face_id, feature in zip(detections, ids, features)
+                                    if should_blur_face(db, face_id, feature, selected, blur_uncertain, keep_selected)]
+            plan.add_frame(index, frame, observations, protected)
+            count = index + 1
             if progress_callback and total > 0:
-                progress_callback(0.55 * min(index / total, 1.0))
-        if not index:
+                progress_callback(0.55 * min(count / total, 1.0))
+        if not count:
             raise ValueError("The video contains no readable frames.")
-        plan.finish(index)
+        plan.finish(count)
         return plan
     finally:
         cap.release()
@@ -285,9 +380,10 @@ def plan_video_masks(video_path, db=None, selected_ids=None, blur_uncertain=True
 
 def _process_video(video_path, output_path, db=None, selected_ids=None, intensity="high",
                    pixelate=False, progress_callback=None, blur_uncertain=True,
-                   keep_selected=False, blur_options=None, tracking_options=None, detection_confidence=0.8):
+                   keep_selected=False, blur_options=None, tracking_options=None, detection_confidence=0.8,
+                   direct_export=False, scan=None):
     plan = plan_video_masks(video_path, db, selected_ids, blur_uncertain, progress_callback,
-                            keep_selected, tracking_options, detection_confidence)
+                            keep_selected, tracking_options, detection_confidence, scan)
     cap = cv2.VideoCapture(str(video_path))
     writer = None
     try:
@@ -300,10 +396,13 @@ def _process_video(video_path, output_path, db=None, selected_ids=None, intensit
         if width <= 0 or height <= 0:
             raise ValueError("The video has invalid dimensions.")
         out_width, out_height = width + width % 2, height + height % 2
-        writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"),
-                                 fps, (out_width, out_height))
-        if not writer.isOpened():
-            raise RuntimeError("Could not initialize the video encoder.")
+        if direct_export:
+            writer = FFmpegWriter(video_path, output_path, fps, (out_width, out_height))
+        else:
+            writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"),
+                                     fps, (out_width, out_height))
+            if not writer.isOpened():
+                raise RuntimeError("Could not initialize the video encoder.")
         index = 0
         while True:
             ok, frame = cap.read()
@@ -312,11 +411,12 @@ def _process_video(video_path, output_path, db=None, selected_ids=None, intensit
             if frame.shape[:2] != (height, width):
                 raise ValueError("Video dimensions changed during processing.")
             # Includes interpolated and padded masks on frames without a detection.
+            protected = plan.protected.get(index, ())
             for box, margin in plan.boxes_at(index):
                 if blur_options is None:
-                    apply_blur(frame, expand_box(box, frame.shape, margin), intensity, pixelate)
+                    apply_blur(frame, expand_box(box, frame.shape, margin), intensity, pixelate, protected)
                 else:
-                    apply_face_effect(frame, box, blur_options, margin)
+                    apply_face_effect(frame, box, blur_options, margin, protected)
             if out_width != width or out_height != height:
                 frame = cv2.copyMakeBorder(frame, 0, out_height - height, 0, out_width - width, cv2.BORDER_REPLICATE)
             writer.write(frame)
@@ -325,26 +425,33 @@ def _process_video(video_path, output_path, db=None, selected_ids=None, intensit
                 progress_callback(0.55 + 0.45 * min(index / total, 1.0))
         if not index:
             raise ValueError("The video contains no readable frames.")
+        if direct_export:
+            writer.finish()
         if progress_callback:
             progress_callback(1.0)
     finally:
         cap.release()
         if writer is not None:
-            writer.release()
+            if direct_export:
+                writer.abort()
+            else:
+                writer.release()
     return output_path
 
 
 def process_video_auto_blur(video_path, output_path, blur_intensity="high", use_pixelate=False, progress_callback=None,
-                            blur_options=None, tracking_options=None, detection_confidence=0.8):
+                            blur_options=None, tracking_options=None, detection_confidence=0.8, direct_export=False):
     return _process_video(video_path, output_path, intensity=blur_intensity, pixelate=use_pixelate,
                           progress_callback=progress_callback, blur_options=blur_options,
-                          tracking_options=tracking_options, detection_confidence=detection_confidence)
+                          tracking_options=tracking_options, detection_confidence=detection_confidence,
+                          direct_export=direct_export)
 
 
 def process_video_selective(video_path, output_path, db, selected_ids, blur_intensity="high",
                             use_pixelate=False, progress_callback=None, blur_uncertain=True,
-                            keep_selected=False, blur_options=None, tracking_options=None):
+                            keep_selected=False, blur_options=None, tracking_options=None, direct_export=False, scan=None):
     return _process_video(video_path, output_path, db=db, selected_ids=selected_ids,
                           intensity=blur_intensity, pixelate=use_pixelate, progress_callback=progress_callback,
                           blur_uncertain=blur_uncertain, keep_selected=keep_selected,
-                          blur_options=blur_options, tracking_options=tracking_options)
+                          blur_options=blur_options, tracking_options=tracking_options,
+                          direct_export=direct_export, scan=scan)

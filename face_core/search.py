@@ -51,10 +51,12 @@ def scan_faces(video_path, scan_fps=3, detection_confidence=0.65, progress_callb
         engine = FaceEngine(recognition=True, detection_confidence=detection_confidence)
         samples, previous, scene, index = [], None, 0, 0
         while True:
-            ok, frame = cap.read()
-            if not ok:
+            if not cap.grab():
                 break
             if index % stride == 0:
+                ok, frame = cap.retrieve()
+                if not ok:
+                    raise ValueError("Could not decode a sampled video frame.")
                 gray = cv2.cvtColor(cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA),
                                     cv2.COLOR_BGR2GRAY)
                 if previous is not None and float(cv2.absdiff(gray, previous).mean()) > 45:

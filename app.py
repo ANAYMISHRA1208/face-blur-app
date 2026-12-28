@@ -2,14 +2,16 @@
 import hashlib
 from pathlib import Path
 import tempfile
+import time
 
 import cv2
 import numpy as np
 import streamlit as st
 
-from face_core.media import FaceEngine, apply_face_effect, export_video, thumbnail
+from face_core.media import FaceEngine, apply_face_effect, thumbnail
 from face_core.pipeline import process_video_auto_blur, process_video_selective
 from face_core.search import scan_faces
+from face_core.stream_writer import has_audio
 import studio_ui as ui
 from studio_ui import t
 
@@ -17,16 +19,33 @@ st.set_page_config(page_title="Face Blur Studio", page_icon="🎞️", layout="w
                    initial_sidebar_state="collapsed")
 
 
+def progress_reporter(widget, label, scale=1.0):
+    """Limit browser updates without skipping any video work."""
+    last = 0.0
+
+    def report(value):
+        nonlocal last
+        now = time.monotonic()
+        if value >= 1 or now - last >= 0.35:
+            widget.progress(min(1.0, value * scale), text=label)
+            last = now
+
+    return report
+
+
 def clear_upload():
     folder = st.session_state.pop("upload_folder", None)
     if folder is not None:
         folder.cleanup()
-    for key in ("upload_hash", "upload_path", "face_scan", "face_db", "scan_settings",
+    for key in ("upload_id", "upload_hash", "upload_path", "face_scan", "face_db", "scan_settings",
                 "group_threshold", "generation", "photo_faces", "photo_scan_key", "result"):
         st.session_state.pop(key, None)
 
 
 def set_upload(upload):
+    upload_id = getattr(upload, "file_id", None)
+    if upload_id is not None and st.session_state.get("upload_id") == upload_id:
+        return Path(st.session_state.upload_path)
     data = upload.getvalue()
     digest = hashlib.sha256(data).hexdigest()
     if st.session_state.get("upload_hash") != digest:
@@ -37,6 +56,7 @@ def set_upload(upload):
         st.session_state.upload_folder = folder
         st.session_state.upload_path = str(path)
         st.session_state.upload_hash = digest
+    st.session_state.upload_id = upload_id
     return Path(st.session_state.upload_path)
 
 
@@ -53,7 +73,7 @@ def show_scan(path, scan_settings, threshold):
         try:
             density, confidence = scan_settings
             scan = scan_faces(path, density, confidence,
-                              lambda p: progress.progress(p, text=t("Searching for faces…", "Faces dhoondh rahe hain…")))
+                              progress_reporter(progress, t("Searching for faces…", "Faces dhoondh rahe hain…")))
             db = scan.group(threshold)
             st.session_state.face_scan = scan
             st.session_state.face_db = db
@@ -152,19 +172,19 @@ def render_video(path, appearance, tracking, db, selected, keep, confidence):
     progress = st.progress(0.0, text=t("Preparing video…", "Video taiyaar ho raha hai…"))
     try:
         with tempfile.TemporaryDirectory() as folder:
-            silent, final = Path(folder) / "silent.mp4", Path(folder) / "result.mp4"
-            callback = lambda p: progress.progress(min(0.9, p * 0.9),
-                                                   text=t("Blurring faces…", "Faces blur ho rahe hain…"))
+            final = Path(folder) / "result.mp4"
+            callback = progress_reporter(progress, t("Blurring faces…", "Faces blur ho rahe hain…"), 0.98)
             if db is None:
-                process_video_auto_blur(path, silent, progress_callback=callback,
+                process_video_auto_blur(path, final, progress_callback=callback, direct_export=True,
                                         blur_options=appearance, tracking_options=tracking,
                                         detection_confidence=confidence)
             else:
-                process_video_selective(path, silent, db, selected, progress_callback=callback,
-                                        blur_uncertain=True, keep_selected=keep,
-                                        blur_options=appearance, tracking_options=tracking)
-            progress.progress(0.93, text=t("Encoding video and audio…", "Video aur audio save ho rahe hain…"))
-            audio = export_video(path, silent, final)
+                process_video_selective(path, final, db, selected, progress_callback=callback,
+                                        blur_uncertain=keep, keep_selected=keep, direct_export=True,
+                                        blur_options=appearance, tracking_options=tracking,
+                                        scan=st.session_state.get("face_scan"))
+            progress.progress(0.99, text=t("Encoding video and audio…", "Video aur audio save ho rahe hain…"))
+            audio = has_audio(path)
             return final.read_bytes(), audio
     finally:
         progress.empty()
@@ -200,7 +220,7 @@ def workspace():
     photo = path is not None and path.suffix.lower() in (".jpg", ".jpeg", ".png", ".bmp")
     if path is not None:
         st.caption(t("File added", "File add ho gayi") + " · " + upload.name)
-        with st.expander(t("Preview original file", "Original file dekho")):
+        if st.checkbox(t("Preview original file", "Original file dekho"), key="show_original"):
             if photo:
                 st.image(upload.getvalue())
             else:
@@ -260,11 +280,11 @@ def workspace():
             if detail == 0:
                 st.warning(t("No faces were blurred.", "Koi face blur nahi hua."))
             st.download_button(t("Download photo", "Photo download karo"), data, "blurred_photo.png",
-                               "image/png", type="primary", use_container_width=True)
+                               "image/png", type="primary", use_container_width=True, on_click="ignore")
         else:
-            st.video(data)
             st.download_button(t("Download video", "Video download karo"), data, "blurred_video.mp4",
-                               "video/mp4", type="primary", use_container_width=True)
+                               "video/mp4", type="primary", use_container_width=True, on_click="ignore")
+            st.video(data, format="video/mp4")
         return 3, mode
     return 2, mode
 

@@ -118,11 +118,12 @@ def expand_box(box, shape, margin=0.2):
     return x1, y1, max(0, x2 - x1), max(0, y2 - y1)
 
 
-def apply_blur(frame, box, intensity="high", pixelate=False):
+def apply_blur(frame, box, intensity="high", pixelate=False, protected_boxes=()):
     x, y, w, h = box
     roi = frame[y:y + h, x:x + w]
     if roi.size == 0:
         return
+    original = roi.copy() if protected_boxes else None
     if pixelate:
         blocks = {"low": 16, "medium": 10, "high": 6}.get(intensity, 6)
         small = cv2.resize(roi, (max(1, min(w, blocks)), max(1, min(h, blocks))), interpolation=cv2.INTER_AREA)
@@ -131,9 +132,14 @@ def apply_blur(frame, box, intensity="high", pixelate=False):
         fraction = {"low": 0.20, "medium": 0.35, "high": 0.55}.get(intensity, 0.55)
         kernel = min(151, max(3, int(min(w, h) * fraction) | 1))
         roi[:] = cv2.GaussianBlur(roi, (kernel, kernel), 0)
+    for px, py, pw, ph in protected_boxes:
+        left, top = max(0, int(px - x)), max(0, int(py - y))
+        right, bottom = min(w, int(px + pw - x)), min(h, int(py + ph - y))
+        if right > left and bottom > top:
+            roi[top:bottom, left:right] = original[top:bottom, left:right]
 
 
-def apply_face_effect(frame, box, options, temporal_margin=0.20):
+def apply_face_effect(frame, box, options, temporal_margin=0.20, protected_boxes=()):
     """Apply a configurable effect while fully covering the detected face box."""
     padding = max(0, options.get("padding", 0.25)) + max(0, temporal_margin - 0.20)
     if options.get("shape") == "Square":
@@ -178,6 +184,13 @@ def apply_face_effect(frame, box, options, temporal_margin=0.20):
     x1, y1 = max(0, math.floor(bx - x)), max(0, math.floor(by - y))
     x2, y2 = min(w, math.ceil(bx + bw - x)), min(h, math.ceil(by + bh - y))
     alpha[y1:y2, x1:x2] = 1.0
+    # A padded or interpolated track may pass over a different, identified face.
+    # Keep that face clear even when the target's blur extends into its area.
+    for px, py, pw, ph in protected_boxes:
+        left, top = max(0, math.floor(px - x)), max(0, math.floor(py - y))
+        right, bottom = min(w, math.ceil(px + pw - x)), min(h, math.ceil(py + ph - y))
+        if right > left and bottom > top:
+            alpha[top:bottom, left:right] = 0
     alpha = alpha[..., None]
     roi[:] = np.clip(effect * alpha + roi * (1 - alpha), 0, 255).astype(np.uint8)
 
