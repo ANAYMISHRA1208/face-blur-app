@@ -8,12 +8,18 @@ import cv2
 import numpy as np
 import streamlit as st
 
-from face_core.media import FaceEngine, apply_face_effect, thumbnail
-from face_core.pipeline import process_video_auto_blur, process_video_selective
-from face_core.search import scan_faces
-from face_core.stream_writer import has_audio
+from face_runtime import load_runtime
 import studio_ui as ui
 from studio_ui import t
+
+runtime = load_runtime()
+FaceEngine = runtime.media.FaceEngine
+apply_face_effect = runtime.media.apply_face_effect
+thumbnail = runtime.media.thumbnail
+process_video_auto_blur = runtime.pipeline.process_video_auto_blur
+process_video_selective = runtime.pipeline.process_video_selective
+scan_faces = runtime.search.scan_faces
+has_audio = runtime.stream_writer.has_audio
 
 st.set_page_config(page_title="Face Blur Studio", page_icon="🎞️", layout="wide",
                    initial_sidebar_state="collapsed")

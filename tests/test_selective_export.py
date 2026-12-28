@@ -14,6 +14,7 @@ from face_core.media import apply_face_effect
 from face_core.pipeline import FaceDatabase, plan_video_masks, process_video_selective, selection_match
 from face_core.search import scan_faces
 from face_core.stream_writer import has_audio
+from face_runtime import load_runtime
 
 
 class ChangingEngine:
@@ -50,6 +51,21 @@ def make_database():
 
 
 class SelectiveExportTests(unittest.TestCase):
+    def test_runtime_exports_current_auto_and_selective_functions(self):
+        runtime = load_runtime()
+        self.assertIs(runtime.pipeline, load_runtime().pipeline)
+        self.assertIs(runtime.pipeline.FaceEngine, runtime.media.FaceEngine)
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder) / "source.mp4", Path(folder) / "output.mp4"
+            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"mp4v"), 10, (80, 64))
+            self.assertTrue(writer.isOpened())
+            for index in range(4):
+                writer.write(np.full((64, 80, 3), index * 35, dtype=np.uint8))
+            writer.release()
+            with patch.object(runtime.pipeline, "FaceEngine", CountingEngine):
+                runtime.pipeline.process_video_auto_blur(source, output, direct_export=True)
+            self.assertGreater(output.stat().st_size, 0)
+
     def test_cached_search_frames_are_not_inferred_twice(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "source.mp4"
