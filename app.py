@@ -95,7 +95,7 @@ def choose_video_faces(db, keep):
     for index, face in enumerate(db.faces):
         with columns[index % 3]:
             st.image(cv2.cvtColor(face.thumbnail, cv2.COLOR_BGR2RGB), width=110)
-            if st.checkbox(t(f"Person {face.face_id}", f"Person {face.face_id}"),
+            if st.checkbox(t("Person", "Person") + f" {face.face_id}",
                            key=f"person_{generation}_{face.face_id}"):
                 selected.append(face.face_id)
     if len(db.faces) > 1:
@@ -103,7 +103,7 @@ def choose_video_faces(db, keep):
             st.caption(t("Select the entries that belong to the same person, then merge them.",
                          "Ek hi insaan ki entries chuno, phir unhe merge karo."))
             ids = st.multiselect(t("Entries to merge", "Merge karne wali entries"),
-                                 [f.face_id for f in db.faces], format_func=lambda i: f"Person {i}",
+                                 [f.face_id for f in db.faces], format_func=lambda i: t("Person", "Person") + f" {i}",
                                  key=f"merge_{generation}")
             if st.button(t("Merge entries", "Entries merge karo"), disabled=len(ids) < 2):
                 db.merge_faces(ids)
@@ -143,7 +143,7 @@ def choose_photo_faces(path, confidence, keep):
     for i, (_, image) in enumerate(faces):
         with columns[i % 3]:
             st.image(cv2.cvtColor(image, cv2.COLOR_BGR2RGB), width=110)
-            if st.checkbox(f"Face {i + 1}", key=f"photo_{st.session_state.generation}_{i}"):
+            if st.checkbox(t("Face", "Face") + f" {i + 1}", key=f"photo_{st.session_state.generation}_{i}"):
                 selected.append(i)
     return selected
 
@@ -209,7 +209,10 @@ def workspace():
                t("The recommended choice hides every detected face.",
                  "Recommended option mein milne wale sab faces blur honge."))
     mode = ui.mode_picker()
-    scan_settings, threshold, appearance, tracking = ui.advanced(photo=photo)
+    with st.container(border=True, key="appearance_panel"):
+        look = ui.appearance_panel()
+    scan_settings, threshold, edges, tracking = ui.advanced(photo=photo)
+    appearance = {**look, **edges}
     if path is None:
         st.caption(t("Add a file above to start.", "Shuru karne ke liye upar file add karo."))
         return 1, mode

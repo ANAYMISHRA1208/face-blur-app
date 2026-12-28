@@ -1,1 +1,0 @@
-"""Face blur processing components."""

@@ -136,6 +136,10 @@ def apply_blur(frame, box, intensity="high", pixelate=False):
 def apply_face_effect(frame, box, options, temporal_margin=0.20):
     """Apply a configurable effect while fully covering the detected face box."""
     padding = max(0, options.get("padding", 0.25)) + max(0, temporal_margin - 0.20)
+    if options.get("shape") == "Square":
+        bx, by, bw, bh = box
+        side = max(bw, bh)
+        box = (bx + (bw - side) / 2, by + (bh - side) / 2, side, side)
     x, y, w, h = expand_box(box, frame.shape, padding)
     if w < 1 or h < 1:
         return

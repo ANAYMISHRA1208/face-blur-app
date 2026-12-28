@@ -49,7 +49,7 @@
   <g transform="translate(309 150)">
     <rect width="111" height="29" rx="14.5" fill="#292851" stroke="#A799FF" stroke-opacity=".6"/>
     <circle cx="16" cy="14.5" r="4" fill="#70E3CF"/>
-    <text x="27" y="18.5" font-family="Arial,sans-serif" font-size="10" letter-spacing="1" fill="#E7E4FF">MASK READY</text>
+    <path d="M29 11h54m-54 7h69" stroke="#C9C2FF" stroke-width="3" stroke-linecap="round" opacity=".8"/>
   </g>
   <g fill="#A89CFF" opacity=".75">
     <circle cx="90" cy="48" r="2"/><circle cx="347" cy="37" r="2"/><circle cx="399" cy="95" r="2"/>

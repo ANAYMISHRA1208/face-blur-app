@@ -21,6 +21,7 @@ header[data-testid="stHeader"] { background: transparent; height: 1.5rem; }
 h1, h2, h3, h4 { color: var(--ink); letter-spacing: -.035em; }
 p, label, button, input { font-family: Inter, "Segoe UI", system-ui, sans-serif; }
 [data-testid="stCaptionContainer"] { color: var(--muted); }
+[data-testid="stCaptionContainer"] p { color: #4b566d !important; opacity: 1 !important; }
 .studio-brand { display: flex; align-items: center; gap: 11px; min-height: 43px; }
 .studio-logo {
   display: grid; place-items: center; width: 43px; height: 43px; flex: 0 0 auto;
@@ -35,6 +36,7 @@ p, label, button, input { font-family: Inter, "Segoe UI", system-ui, sans-serif;
 .studio-brand-name { font-size: 1.12rem; font-weight: 750; letter-spacing: -.045em; line-height: 1.2; }
 .studio-brand-sub { font-size: .67rem; color: var(--muted); font-weight: 650; letter-spacing: .14em; text-transform: uppercase; }
 .studio-hero {
+  direction: ltr;
   position: relative; overflow: hidden; min-height: 198px; padding: 26px 32px;
   border-radius: 25px; border: 1px solid #7166a0;
   background: radial-gradient(ellipse at 77% 15%, #554993 0%, transparent 43%),
@@ -82,6 +84,10 @@ p, label, button, input { font-family: Inter, "Segoe UI", system-ui, sans-serif;
 }
 .st-key-workspace { padding: 19px 21px !important; }
 .st-key-help_panel { padding: 18px 19px !important; }
+.st-key-appearance_panel {
+  background: #f8f6ff; border-color: #dcd4f9 !important; border-radius: 16px !important;
+  padding: 13px 15px !important;
+}
 [data-testid="stFileUploaderDropzone"] {
   border: 1.5px dashed #ab9ce9; border-radius: 15px; background: #f7f5ff;
   padding: 15px 14px;

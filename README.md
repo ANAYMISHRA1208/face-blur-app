@@ -1,5 +1,13 @@
 # Face Blur Studio
 
+## Languages and blur appearance
+
+The language menu offers Hinglish, English, and 15 Indian languages. The interface and guidance are stored locally in `studio_translations.json`. User media is never sent to a translation service.
+
+Gaussian blur smooths facial detail, while Pixelate uses square blocks. Shape controls the outline independently, including a square option. The illustrated preview and strength slider are available on the main screen. Edge and video-tracking adjustments remain in Advanced settings.
+
+Translations were prepared with machine assistance and edited for key controls and instructions. Native-speaker review is still recommended, especially for less commonly used terminology. Run the localization tests after changing UI text to catch missing translations.
+
 Blur faces in photos and videos using a simple Streamlit interface. Upload a file, choose who to blur, and download the result. Optional advanced settings control face search, appearance and video coverage.
 
 ## Quick start on Windows
