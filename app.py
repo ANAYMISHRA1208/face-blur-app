@@ -1,4 +1,4 @@
-"""Beginner-friendly photo and video face blurring."""
+"""Face Blur Studio — guided photo and video editing workspace."""
 import hashlib
 from pathlib import Path
 import tempfile
@@ -7,11 +7,14 @@ import cv2
 import numpy as np
 import streamlit as st
 
-from face_core.search import scan_faces
+from face_core.media import FaceEngine, apply_face_effect, export_video, thumbnail
 from face_core.pipeline import process_video_auto_blur, process_video_selective
-from face_core.media import FaceEngine, apply_face_effect, export_video
+from face_core.search import scan_faces
+import studio_ui as ui
+from studio_ui import t
 
-st.set_page_config(page_title="Face Blur Studio", page_icon="🫥", layout="centered")
+st.set_page_config(page_title="Face Blur Studio", page_icon="🎞️", layout="wide",
+                   initial_sidebar_state="collapsed")
 
 
 def clear_upload():
@@ -19,7 +22,7 @@ def clear_upload():
     if folder is not None:
         folder.cleanup()
     for key in ("upload_hash", "upload_path", "face_scan", "face_db", "scan_settings",
-                "group_threshold", "generation", "result"):
+                "group_threshold", "generation", "photo_faces", "photo_scan_key", "result"):
         st.session_state.pop(key, None)
 
 
@@ -37,46 +40,20 @@ def set_upload(upload):
     return Path(st.session_state.upload_path)
 
 
-def settings_panel():
-    with st.expander("Advanced settings · optional"):
-        st.caption("Default settings work for most videos. Change these only if needed.")
-        st.markdown("#### Face search")
-        density = st.slider("Scan density (frames per second)", 0.5, 5.0, 3.0, 0.5,
-                            help="Higher checks more moments and takes longer.")
-        confidence = st.slider("Minimum face confidence", 0.55, 0.90, 0.65, 0.01,
-                               help="Lower finds more possible faces. Higher can miss faint faces.")
-        threshold = st.slider("Grouping strictness", 0.30, 0.65, 0.45, 0.01,
-                              help="Lower groups angles more easily. Higher keeps similar faces separate.")
-        st.markdown("#### Blur appearance")
-        style = st.selectbox("Style", ["Gaussian blur", "Pixelate"])
-        shape = st.selectbox("Shape", ["Rounded", "Rectangle", "Oval"])
-        strength = st.slider("Strength", 20, 100, 90,
-                             help="Higher makes facial details harder to see.")
-        padding = st.slider("Extra space around face (%)", 0, 60, 25,
-                            help="Higher covers more around the face.")
-        feather = st.slider("Soft edge (%)", 0, 50, 10,
-                            help="Higher softens the edge of the blur.")
-        st.markdown("#### Video coverage")
-        hold = st.slider("Extra coverage before and after (seconds)", 0.5, 1.0, 0.5, 0.1,
-                         help="Higher keeps blur longer when detection briefly drops.")
-        gap = st.slider("Fill detection gaps up to (seconds)", 1.25, 2.0, 1.25, 0.25,
-                        help="Higher fills longer gaps and may cover extra areas.")
-    appearance = dict(style=style, shape=shape, strength=strength,
-                      padding=padding / 100, feather=feather / 100)
-    tracking = dict(padding_seconds=hold, max_gap_seconds=gap)
-    return (density, confidence), threshold, appearance, tracking
-
-
 def show_scan(path, scan_settings, threshold):
     existing = st.session_state.get("face_scan")
-    if existing is not None and st.session_state.get("scan_settings") != scan_settings:
-        st.info("Search settings changed. Search again to apply them.")
-    if st.button("1. Find faces" if existing is None else "Search faces again", type="primary"):
-        progress = st.progress(0.0, text="Searching for faces…")
+    changed = existing is not None and st.session_state.get("scan_settings") != scan_settings
+    if changed:
+        st.info(t("Search settings changed. Find faces again to apply them.",
+                  "Search settings badli hain. Apply karne ke liye faces dobara dhoondo."))
+    if st.button(t("Find faces" if existing is None else "Find faces again",
+                   "Faces dhoondo" if existing is None else "Faces dobara dhoondo"),
+                 type="primary", use_container_width=True):
+        progress = st.progress(0.0, text=t("Searching for faces…", "Faces dhoondh rahe hain…"))
         try:
             density, confidence = scan_settings
             scan = scan_faces(path, density, confidence,
-                              lambda p: progress.progress(p, text=f"Searching… {int(p * 100)}%"))
+                              lambda p: progress.progress(p, text=t("Searching for faces…", "Faces dhoondh rahe hain…")))
             db = scan.group(threshold)
             st.session_state.face_scan = scan
             st.session_state.face_db = db
@@ -85,44 +62,50 @@ def show_scan(path, scan_settings, threshold):
             st.session_state.generation = st.session_state.get("generation", 0) + 1
             st.session_state.pop("result", None)
         except Exception as exc:
-            st.error(f"Face search failed: {exc}")
+            st.error(t("Face search failed", "Face search nahi ho payi") + f" · {exc}")
         finally:
             progress.empty()
     db = st.session_state.get("face_db")
     if db is None or st.session_state.get("scan_settings") != scan_settings:
         return None
     if st.session_state.group_threshold != threshold:
-        if st.button("Update groups without searching again"):
+        st.info(t("Grouping changed. Update the groups using the saved search.",
+                  "Grouping badli hai. Saved search se groups update karo."))
+        if st.button(t("Update groups", "Groups update karo")):
             st.session_state.face_db = st.session_state.face_scan.group(threshold)
             st.session_state.group_threshold = threshold
             st.session_state.generation += 1
             st.session_state.pop("result", None)
             st.rerun()
-        st.info("Update groups to apply the new strictness.")
         return None
     return db
 
 
-def choose_faces(db, keep):
+def choose_video_faces(db, keep):
     if not db.faces:
-        st.warning("No faces found. Try a higher scan density or lower confidence in Advanced settings.")
+        st.warning(t("No faces found. Try a higher scan density or lower face confidence in Advanced settings.",
+                     "Koi face nahi mila. Advanced settings mein scan density badhao ya confidence kam karo."))
         return None
+    ui.heading(3, t("Pick people", "Log chuno"),
+               t("Tick the photos of the people you want to keep clear." if keep else "Tick the photos of the people you want to blur.",
+                 "Jinhe clear rakhna hai unki photos tick karo." if keep else "Jinhe blur karna hai unki photos tick karo."))
     generation = st.session_state.generation
-    st.subheader("2. Choose people to keep clear" if keep else "2. Choose people to blur")
-    st.caption("Tick the matching photos. If one person appears twice, you can merge their entries below.")
     selected = []
     columns = st.columns(3)
-    for i, face in enumerate(db.faces):
-        with columns[i % 3]:
+    for index, face in enumerate(db.faces):
+        with columns[index % 3]:
             st.image(cv2.cvtColor(face.thumbnail, cv2.COLOR_BGR2RGB), width=110)
-            if st.checkbox(f"Person {face.face_id}", key=f"person_{generation}_{face.face_id}"):
+            if st.checkbox(t(f"Person {face.face_id}", f"Person {face.face_id}"),
+                           key=f"person_{generation}_{face.face_id}"):
                 selected.append(face.face_id)
     if len(db.faces) > 1:
-        with st.expander("Merge duplicate people"):
-            ids = st.multiselect("Select entries belonging to the same person",
-                                 [f.face_id for f in db.faces],
-                                 format_func=lambda i: f"Person {i}", key=f"merge_{generation}")
-            if st.button("Merge entries", disabled=len(ids) < 2):
+        with st.expander(t("Same person shown twice?", "Ek hi person do baar dikh raha hai?")):
+            st.caption(t("Select the entries that belong to the same person, then merge them.",
+                         "Ek hi insaan ki entries chuno, phir unhe merge karo."))
+            ids = st.multiselect(t("Entries to merge", "Merge karne wali entries"),
+                                 [f.face_id for f in db.faces], format_func=lambda i: f"Person {i}",
+                                 key=f"merge_{generation}")
+            if st.button(t("Merge entries", "Entries merge karo"), disabled=len(ids) < 2):
                 db.merge_faces(ids)
                 st.session_state.generation += 1
                 st.session_state.pop("result", None)
@@ -130,13 +113,48 @@ def choose_faces(db, keep):
     return selected
 
 
+def choose_photo_faces(path, confidence, keep):
+    scan_key = (st.session_state.upload_hash, confidence)
+    if st.button(t("Find faces in photo", "Photo mein faces dhoondo"), type="primary", use_container_width=True):
+        try:
+            with st.spinner(t("Finding faces…", "Faces dhoondh rahe hain…")):
+                frame = cv2.imread(str(path))
+                if frame is None:
+                    raise ValueError("Could not read the photo.")
+                faces = FaceEngine(detection_confidence=confidence).detect(frame)
+                st.session_state.photo_faces = [(f.box, thumbnail(frame, f.box)) for f in faces]
+                st.session_state.photo_scan_key = scan_key
+                st.session_state.generation = st.session_state.get("generation", 0) + 1
+                st.session_state.pop("result", None)
+        except Exception as exc:
+            st.error(t("Face search failed", "Face search nahi ho payi") + f" · {exc}")
+    if st.session_state.get("photo_scan_key") != scan_key:
+        return None
+    faces = st.session_state.photo_faces
+    if not faces:
+        st.warning(t("No faces found. Try lowering face confidence in Advanced settings.",
+                     "Koi face nahi mila. Advanced settings mein face confidence kam karke dekho."))
+        return None
+    ui.heading(3, t("Pick faces", "Faces chuno"),
+               t("Tick faces to keep clear." if keep else "Tick faces to blur.",
+                 "Clear rakhne wale faces tick karo." if keep else "Blur karne wale faces tick karo."))
+    selected = []
+    columns = st.columns(3)
+    for i, (_, image) in enumerate(faces):
+        with columns[i % 3]:
+            st.image(cv2.cvtColor(image, cv2.COLOR_BGR2RGB), width=110)
+            if st.checkbox(f"Face {i + 1}", key=f"photo_{st.session_state.generation}_{i}"):
+                selected.append(i)
+    return selected
+
+
 def render_video(path, appearance, tracking, db, selected, keep, confidence):
-    progress = st.progress(0.0, text="Preparing video…")
+    progress = st.progress(0.0, text=t("Preparing video…", "Video taiyaar ho raha hai…"))
     try:
         with tempfile.TemporaryDirectory() as folder:
             silent, final = Path(folder) / "silent.mp4", Path(folder) / "result.mp4"
             callback = lambda p: progress.progress(min(0.9, p * 0.9),
-                                                   text=f"Covering faces… {int(p * 100)}%")
+                                                   text=t("Blurring faces…", "Faces blur ho rahe hain…"))
             if db is None:
                 process_video_auto_blur(path, silent, progress_callback=callback,
                                         blur_options=appearance, tracking_options=tracking,
@@ -145,103 +163,135 @@ def render_video(path, appearance, tracking, db, selected, keep, confidence):
                 process_video_selective(path, silent, db, selected, progress_callback=callback,
                                         blur_uncertain=True, keep_selected=keep,
                                         blur_options=appearance, tracking_options=tracking)
-            progress.progress(0.93, text="Encoding video and audio…")
+            progress.progress(0.93, text=t("Encoding video and audio…", "Video aur audio save ho rahe hain…"))
             audio = export_video(path, silent, final)
             return final.read_bytes(), audio
     finally:
         progress.empty()
 
 
-def photo_view(path, appearance, confidence):
-    key = (st.session_state.upload_hash, tuple(appearance.items()), confidence)
-    if st.button("Blur photo", type="primary"):
+def render_photo(path, appearance, confidence, selected, mode):
+    frame = cv2.imread(str(path))
+    if frame is None:
+        raise ValueError("Could not read the photo.")
+    if mode == "all":
+        boxes = [face.box for face in FaceEngine(detection_confidence=confidence).detect(frame)]
+    else:
+        faces = st.session_state.photo_faces
+        boxes = [box for i, (box, _) in enumerate(faces)
+                 if (i in selected if mode == "choose" else i not in selected)]
+    for box in boxes:
+        apply_face_effect(frame, box, appearance)
+    ok, encoded = cv2.imencode(".png", frame)
+    if not ok:
+        raise RuntimeError("Could not save the photo.")
+    return encoded.tobytes(), len(boxes)
+
+
+def workspace():
+    ui.heading(1, t("Add your file", "Apni file add karo"),
+               t("Choose a photo or video to work on.", "Jis photo ya video ko blur karna hai, use chuno."))
+    upload = st.file_uploader(t("Upload photo or video", "Photo ya video upload karo"),
+                              type=["jpg", "jpeg", "png", "bmp", "mp4", "mov", "webm", "mkv", "avi"],
+                              label_visibility="collapsed", key="media_upload")
+    if upload is None and "upload_folder" in st.session_state:
+        clear_upload()
+    path = set_upload(upload) if upload is not None else None
+    photo = path is not None and path.suffix.lower() in (".jpg", ".jpeg", ".png", ".bmp")
+    if path is not None:
+        st.caption(t("File added", "File add ho gayi") + " · " + upload.name)
+        with st.expander(t("Preview original file", "Original file dekho")):
+            if photo:
+                st.image(upload.getvalue())
+            else:
+                st.video(upload.getvalue())
+    ui.heading(2, t("Choose what to blur", "Kya blur karna hai?"),
+               t("The recommended choice hides every detected face.",
+                 "Recommended option mein milne wale sab faces blur honge."))
+    mode = ui.mode_picker()
+    scan_settings, threshold, appearance, tracking = ui.advanced(photo=photo)
+    if path is None:
+        st.caption(t("Add a file above to start.", "Shuru karne ke liye upar file add karo."))
+        return 1, mode
+    db, selected = None, []
+    if mode != "all":
+        if mode == "keep":
+            st.info(t("Only confident matches for your selection stay clear. Review the result carefully.",
+                      "Sirf pakke matches clear rahenge. Result dhyan se check karo."))
+        if photo:
+            selected = choose_photo_faces(path, scan_settings[1], mode == "keep")
+        else:
+            db = show_scan(path, scan_settings, threshold)
+            if db is None:
+                return 2, mode
+            selected = choose_video_faces(db, mode == "keep")
+        if not selected:
+            st.caption(t("Pick at least one face to continue.", "Aage badhne ke liye kam se kam ek face chuno."))
+            return 2, mode
+    ui.heading(3, t("Create your result", "Result banao"),
+               t("Process the file, review it, then download.", "File process karo, result dekho, phir download karo."))
+    key = (st.session_state.upload_hash, mode, st.session_state.get("generation") if mode != "all" else None,
+           tuple(selected), tuple(appearance.items()), tuple(tracking.items()),
+           scan_settings if mode != "all" else scan_settings[1], threshold if mode != "all" else None)
+    if st.button(t("Create blurred photo" if photo else "Create blurred video",
+                   "Blur photo banao" if photo else "Blur video banao"),
+                 type="primary", use_container_width=True):
         try:
-            with st.spinner("Finding and blurring faces…"):
-                frame = cv2.imread(str(path))
-                if frame is None:
-                    raise ValueError("Could not read this photo.")
-                detections = FaceEngine(detection_confidence=confidence).detect(frame)
-                for face in detections:
-                    apply_face_effect(frame, face.box, appearance)
-                ok, encoded = cv2.imencode(".png", frame)
-                if not ok:
-                    raise RuntimeError("Could not save the photo.")
-                st.session_state.result = (key, encoded.tobytes(), len(detections))
+            if photo:
+                with st.spinner(t("Blurring photo…", "Photo blur ho rahi hai…")):
+                    data, count = render_photo(path, appearance, scan_settings[1], selected, mode)
+                st.session_state.result = (key, data, count)
+            else:
+                data, audio = render_video(path, appearance, tracking, db, selected, mode == "keep", scan_settings[1])
+                st.session_state.result = (key, data, audio)
         except Exception as exc:
-            st.error(f"Photo processing failed: {exc}")
+            st.error(t("Processing failed", "Processing nahi ho payi") + f" · {exc}")
     result = st.session_state.get("result")
     if result and result[0] == key:
-        _, image, count = result
-        st.success(f"Blurred {count} detected face(s).")
-        if count == 0:
-            st.warning("No faces detected. Check the photo before sharing.")
-        st.image(image, caption="Blurred photo")
-        st.download_button("Download photo", image, "blurred_photo.png", "image/png")
+        _, data, detail = result
+        st.success(t("Your result is ready. Check it before sharing.", "Result ready hai. Share karne se pehle check karo."))
+        st.warning(t("Face detection can miss faces. Review the entire result for privacy.",
+                     "Koi face miss ho sakta hai. Privacy ke liye poora result check karo."))
+        if photo:
+            st.image(data)
+            if detail == 0:
+                st.warning(t("No faces were blurred.", "Koi face blur nahi hua."))
+            st.download_button(t("Download photo", "Photo download karo"), data, "blurred_photo.png",
+                               "image/png", type="primary", use_container_width=True)
+        else:
+            st.video(data)
+            st.download_button(t("Download video", "Video download karo"), data, "blurred_video.mp4",
+                               "video/mp4", type="primary", use_container_width=True)
+        return 3, mode
+    return 2, mode
 
 
 def main():
-    st.title("🫥 Face Blur Studio")
-    st.write("Upload a photo or video and choose what to blur.")
-    st.caption("Files are processed on the hosting server. Always review the result before sharing.")
-    st.subheader("1. Upload your file")
-    upload = st.file_uploader("Photo or video", type=["jpg", "jpeg", "png", "bmp", "mp4", "mov", "webm", "mkv", "avi"])
-    if upload is None:
-        if "upload_folder" in st.session_state:
-            clear_upload()
-        return
-    path = set_upload(upload)
-    photo = path.suffix.lower() in (".jpg", ".jpeg", ".png", ".bmp")
-    if photo:
-        st.image(upload.getvalue(), caption="Original photo")
-    else:
-        st.video(upload.getvalue())
-        mode = st.radio("What should be blurred?", ["Everyone", "Choose who to blur", "Keep selected people clear"],
-                        horizontal=True)
-    scan_settings, threshold, appearance, tracking = settings_panel()
-    if photo:
-        photo_view(path, appearance, scan_settings[1])
-        return
-    db, selected, keep = None, [], mode == "Keep selected people clear"
-    if mode != "Everyone":
-        if keep:
-            st.info("Only confidently matched selected people are kept clear. Uncertain faces are blurred.")
-        db = show_scan(path, scan_settings, threshold)
-        if db is None:
-            return
-        selected = choose_faces(db, keep)
-        if not selected:
-            st.caption("Select at least one person to continue.")
-            return
-    st.subheader("3. Create your video" if db is not None else "2. Create your video")
-    key = (st.session_state.upload_hash, mode, st.session_state.get("generation") if db else None,
-           tuple(selected), tuple(appearance.items()), tuple(tracking.items()),
-           scan_settings if db else scan_settings[1], threshold if db else None)
-    if st.button("Start blurring", type="primary"):
-        try:
-            data, audio = render_video(path, appearance, tracking, db, selected, keep, scan_settings[1])
-            st.session_state.result = (key, data, audio)
-        except Exception as exc:
-            st.error(f"Video processing failed: {exc}")
-    result = st.session_state.get("result")
-    if result and result[0] == key:
-        _, data, audio = result
-        st.success("Video ready." + (" Original audio retained." if audio else ""))
-        st.warning("Review the whole video before sharing. Face detection can miss faces.")
-        st.video(data)
-        st.download_button("Download video", data, "blurred_video.mp4", "video/mp4")
+    ui.install_theme()
+    ui.header()
+    step_slot = st.empty()
+    left, right = st.columns([2.15, 1], gap="large")
+    with left:
+        with st.container(border=True, key="workspace"):
+            stage, mode = workspace()
+    with right:
+        with st.container(border=True, key="help_panel"):
+            ui.guide(mode)
+        with st.expander(t("Help and app checks", "Help aur app checks")):
+            st.caption(t("Files are processed on the hosting server. Avoid sharing private media in bug reports.",
+                         "Files hosting server par process hoti hain. Bug report mein private media mat bhejo."))
+            st.markdown("[GitHub · Report a bug](https://github.com/ANAYMISHRA1208/face-blur-app/issues/new)")
+            if st.button(t("Check app components", "App check karo")):
+                try:
+                    FaceEngine(recognition=True).detect(np.zeros((320, 320, 3), np.uint8))
+                    import imageio_ffmpeg
+                    imageio_ffmpeg.get_ffmpeg_exe()
+                    st.success(t("Face models and video encoder are ready.", "Face models aur video encoder ready hain."))
+                except Exception as exc:
+                    st.error(str(exc))
+    with step_slot.container():
+        ui.steps(stage)
 
 
 if __name__ == "__main__":
-    with st.sidebar:
-        st.markdown("### Help")
-        st.markdown("[Report a bug on GitHub](https://github.com/ANAYMISHRA1208/face-blur-app/issues/new)")
-        st.caption("Do not attach private photos or videos to public issues.")
-        if st.button("Check app components"):
-            try:
-                FaceEngine(recognition=True).detect(np.zeros((320, 320, 3), np.uint8))
-                import imageio_ffmpeg
-                imageio_ffmpeg.get_ffmpeg_exe()
-                st.success("Face models and video encoder are ready.")
-            except Exception as exc:
-                st.error(f"Check failed: {exc}")
     main()
