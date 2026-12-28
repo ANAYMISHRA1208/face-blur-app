@@ -89,7 +89,7 @@ def mode_picker():
     options = [labels[m] for m in MODES]
     current = st.session_state.get("last_mode", "all")
     with st.container(key="mode_choices"):
-        choice = st.radio("Blur mode", options, index=MODES.index(current), label_visibility="collapsed",
+        choice = st.radio("Blur mode", options, index=MODES.index(current), label_visibility="collapsed", width="stretch",
                           captions=[descriptions[m] for m in MODES], key=f"blur_mode_{language}")
     mode = MODES[options.index(choice)]
     st.session_state.last_mode = mode

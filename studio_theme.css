@@ -12,7 +12,7 @@
 }
 [data-testid="stMainBlockContainer"] {
   max-width: 1160px;
-  padding-top: 1.65rem;
+  padding-top: 3.4rem;
   padding-bottom: 3.5rem;
 }
 header[data-testid="stHeader"] { background: transparent; height: 1.5rem; }
@@ -107,7 +107,7 @@ p, label, button, input { font-family: Inter, "Segoe UI", system-ui, sans-serif;
 }
 .st-key-mode_choices [role="radiogroup"] > div:hover { border-color: #9c8be5; }
 .st-key-mode_choices [data-testid="stRadioCaption"] { padding-left: 26px; margin-top: 2px; }
-.st-key-mode_choices [data-testid="stRadioCaption"] p { color: #59637a; font-size: .82rem; line-height: 1.4; }
+.st-key-mode_choices [data-testid="stRadioCaption"] p { color: #59637a !important; font-size: .82rem; line-height: 1.4; }
 .st-key-mode_choices [data-testid="stMarkdownContainer"] p { font-weight: 650; color: var(--ink); }
 [data-testid="stExpander"] { border: 1px solid var(--line); border-radius: 13px; background: #fcfcff; }
 [data-testid="stExpander"] summary { color: #44348c; font-weight: 650; }
@@ -129,7 +129,7 @@ p, label, button, input { font-family: Inter, "Segoe UI", system-ui, sans-serif;
 .studio-small-label { font-size: .7rem; color: #6049bb; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
 .studio-setting-note { color: var(--muted); font-size: .83rem; line-height: 1.45; margin: -5px 0 8px; }
 @media (max-width: 700px) {
-  [data-testid="stMainBlockContainer"] { padding-top: 1rem; padding-left: 1rem; padding-right: 1rem; }
+  [data-testid="stMainBlockContainer"] { padding-top: 2.7rem; padding-left: 1rem; padding-right: 1rem; }
   .studio-hero { padding: 21px 18px; min-height: 162px; }
   .studio-hero-copy { max-width: 78%; }
   .studio-hero-art { width: 48%; opacity: .28; }
